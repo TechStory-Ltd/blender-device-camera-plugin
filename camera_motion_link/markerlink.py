@@ -106,13 +106,17 @@ def decode(data: bytes):
         args = []
         for tag in tags[1:]:
             if tag == "i":
-                args.append(struct.unpack_from(">i", data, at)[0]); at += 4
+                args.append(struct.unpack_from(">i", data, at)[0])
+                at += 4
             elif tag == "f":
-                args.append(struct.unpack_from(">f", data, at)[0]); at += 4
+                args.append(struct.unpack_from(">f", data, at)[0])
+                at += 4
             elif tag == "h":
-                args.append(struct.unpack_from(">q", data, at)[0]); at += 8
+                args.append(struct.unpack_from(">q", data, at)[0])
+                at += 8
             elif tag == "d":
-                args.append(struct.unpack_from(">d", data, at)[0]); at += 8
+                args.append(struct.unpack_from(">d", data, at)[0])
+                at += 8
             elif tag == "s":
                 text, at = _read_string(data, at)
                 args.append(text)

@@ -7,7 +7,6 @@ import bpy
 
 from . import markers, playback, runtime
 from . import markerlink as ml
-from . import markersend as ms
 from . import rolesync
 
 ROLE_ICONS = {"FOCUS": "HIDE_OFF", "AIM": "PIVOT_CURSOR", "REF": "ORIENTATION_PARENT"}
@@ -300,7 +299,10 @@ class TRACKER_LINK_PT_main(bpy.types.Panel):
         s = context.scene.tracker_link
         running = runtime.is_running()
 
+        # The status always takes two lines, so the Start / Stop button below never moves when the
+        # second line (the smoothing hint) comes and goes from one redraw to the next.
         st = runtime.status() if running else None
+        hint = None
         if running and st is not None:
             if st.seconds_since_pose is None:
                 layout.label(text="Listening on port %d" % s.port, icon="TIME")
@@ -312,10 +314,16 @@ class TRACKER_LINK_PT_main(bpy.types.Panel):
                 )
                 smooth = runtime.smooth_fraction()
                 if smooth is not None and smooth < 0.9:
-                    layout.label(text="Smooth %d%%: raise Latency" % round(smooth * 100), icon="INFO")
-            layout.operator("tracker_link.stop", icon="PAUSE")
+                    hint = "Smooth %d%%: raise Latency" % round(smooth * 100)
         else:
             layout.label(text="Stopped", icon="RADIOBUT_OFF")
+        if hint:
+            layout.label(text=hint, icon="INFO")
+        else:
+            layout.label(text="", icon="BLANK1")
+        if running and st is not None:
+            layout.operator("tracker_link.stop", icon="PAUSE")
+        else:
             layout.operator("tracker_link.start", icon="PLAY")
         if runtime.message():
             _wrapped(layout, runtime.message(), "ERROR")
@@ -579,7 +587,16 @@ def _draw_marker_settings(layout, st, kind="OBJECT"):
             layout.label(text="Sized by everything in the collection", icon="INFO")
     layout.prop(st, "color")
     layout.prop(st, "anchor")
-    layout.prop(st, "roles", expand=True)
+    _draw_role_toggles(layout, st)
+
+
+def _draw_role_toggles(layout, st):
+    """Focus, Aim and Ref as three switches: any combination on one marker, or none (one marker per role)."""
+    split = layout.split(factor=0.3)
+    split.label(text="Roles")
+    row = split.row(align=True)
+    for flag, prop in (("FOCUS", "role_focus"), ("AIM", "role_aim"), ("REF", "role_ref")):
+        row.prop(st, prop, toggle=True, icon=ROLE_ICONS[flag])
 
 
 class TRACKER_LINK_PT_object_marker(bpy.types.Panel):
@@ -636,7 +653,7 @@ class TRACKER_LINK_PT_bone_markers(bpy.types.Panel):
                 box.prop(item, "diameter")
             box.prop(item, "along")
             box.prop(item, "color")
-            box.prop(item, "roles", expand=True)
+            _draw_role_toggles(box, item)
             if item.bone and item.bone not in obj.data.bones:
                 box.label(text="No such bone", icon="ERROR")
         if obj.tracker_bones:

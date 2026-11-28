@@ -173,6 +173,27 @@ def _roles_changed(self, context):
                 st.roles = theirs - mine
 
 
+def _role_toggle(flag, name, description):
+    """One role as a switch of its own (on / off, independent of the others) over the marker's Roles set.
+
+    Blender draws an ENUM_FLAG set as buttons where a plain click selects only the one clicked and Shift adds or clears; these switches
+    toggle one role each, so any combination, or none, is a click per role. Nothing is stored here: the set stays the single source
+    (files, the link and `_roles_changed`'s one marker per role read and write `roles`)."""
+
+    def get(self):
+        return flag in self.roles
+
+    def set_(self, value):
+        roles = set(self.roles)
+        if value:
+            roles.add(flag)
+        else:
+            roles.discard(flag)
+        self.roles = roles  # runs _roles_changed: the role comes off any other marker
+
+    return BoolProperty(name=name, description=description, get=get, set=set_, options={"SKIP_SAVE"})
+
+
 MARKER_COLORS = (
     ("0", "Orange", ""), ("1", "Blue", ""), ("2", "Green", ""), ("3", "Purple", ""),
     ("4", "Yellow", ""), ("5", "Red", ""), ("6", "White", ""), ("7", "Teal", ""),
@@ -234,6 +255,9 @@ class TrackerMarkerSettings(bpy.types.PropertyGroup):
         ),
         items=MARKER_ROLE_FLAGS, options={"ENUM_FLAG"}, default=set(), update=_roles_changed,
     )
+    role_focus: _role_toggle("FOCUS", "Focus", MARKER_ROLE_FLAGS[0][2])
+    role_aim: _role_toggle("AIM", "Aim", MARKER_ROLE_FLAGS[1][2])
+    role_ref: _role_toggle("REF", "Ref", MARKER_ROLE_FLAGS[2][2])
     role: EnumProperty(
         name="Role", description="The one role files from before role sets kept; moved into Roles when read (markers.migrate_roles)",
         items=MARKER_ROLES, default="NONE", options={"HIDDEN"},
@@ -267,6 +291,9 @@ class TrackerBoneMarker(bpy.types.PropertyGroup):
         ),
         items=MARKER_ROLE_FLAGS, options={"ENUM_FLAG"}, default=set(), update=_roles_changed,
     )
+    role_focus: _role_toggle("FOCUS", "Focus", MARKER_ROLE_FLAGS[0][2])
+    role_aim: _role_toggle("AIM", "Aim", MARKER_ROLE_FLAGS[1][2])
+    role_ref: _role_toggle("REF", "Ref", MARKER_ROLE_FLAGS[2][2])
     role: EnumProperty(
         name="Role", description="The one role files from before role sets kept; moved into Roles when read (markers.migrate_roles)",
         items=MARKER_ROLES, default="NONE", options={"HIDDEN"},
