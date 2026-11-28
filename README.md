@@ -1,6 +1,6 @@
 # Camera Motion Link for Blender
 
-Drive a Blender camera live from your phone with the **Camera Motion Studio** app.
+Drive a Blender camera live from your phone with the **[Camera Motion Studio](https://play.google.com/store/apps/details?id=com.techstory.livetracker)** app.
 
 The add-on receives the app's OSC stream over your local network and moves a Blender camera in real time: position,
 rotation, sensor size, focal length and, if you want it, depth of field (focus distance and f-stop). It can record the
@@ -9,7 +9,7 @@ sent back to the phone as markers to aim at and hold focus on.
 
 * Blender **4.2 LTS or newer** (tested with 4.2 LTS and 5.2 LTS)
 * Windows, macOS and Linux: plain Python, no other dependencies
-* The **Camera Motion Studio** app on an Android phone, on the same network as the computer
+* The **[Camera Motion Studio](https://play.google.com/store/apps/details?id=com.techstory.livetracker)** app on an Android phone, on the same network as the computer
 
 ![The camera following the phone](images/04_overview.png)
 
@@ -56,7 +56,7 @@ sent back to the phone as markers to aim at and hold focus on.
    **Phone Target IP** is this computer's address on your network. If the computer has several network adapters, the
    others are listed below it; use the one on the phone's Wi-Fi.
 
-2. On the phone, in Camera Motion Studio open **Settings > Stream** and set:
+2. On the phone, in [Camera Motion Studio](https://play.google.com/store/apps/details?id=com.techstory.livetracker) open **Settings > Stream** and set:
    * **Protocol**: OSC
    * **Target IP**: the *Phone Target IP* shown in Blender
    * **Port**: the same port as in Blender (default 4000)
