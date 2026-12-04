@@ -74,7 +74,8 @@ class TRACKER_LINK_OT_record(bpy.types.Operator):
     bl_label = "Record"
     bl_description = (
         "Start playback and key the camera's position, rotation and lens on every frame, shifted back by the latency "
-        "so the take matches the real motion. Same as the phone's record button"
+        "so the take matches the real motion. Each take is a new action; earlier takes stay in the Action Editor. "
+        "Same as the phone's record button"
     )
 
     def execute(self, context):
@@ -100,6 +101,41 @@ class TRACKER_LINK_OT_stop_recording(bpy.types.Operator):
         runtime.stop_recording()  # the frames already passed are keyed over the next fraction of a second
         if playback.is_playing():
             playback.stop()
+        return {"FINISHED"}
+
+
+class TRACKER_LINK_OT_use_take(bpy.types.Operator):
+    bl_idname = "tracker_link.use_take"
+    bl_label = "Use take"
+    bl_description = "Put this take on the camera: its motion and its lens. The take that was on it stays in the list"
+    bl_options = {"REGISTER", "UNDO", "INTERNAL"}
+
+    number: bpy.props.IntProperty()
+
+    def execute(self, context):
+        error = runtime.use_take(context.scene, self.number)
+        if error:
+            self.report({"WARNING"}, error)
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class TRACKER_LINK_OT_delete_take(bpy.types.Operator):
+    bl_idname = "tracker_link.delete_take"
+    bl_label = "Delete take"
+    bl_description = "Remove this take's animation from the file (Ctrl+Z brings it back)"
+    bl_options = {"REGISTER", "UNDO", "INTERNAL"}
+
+    number: bpy.props.IntProperty()
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event)
+
+    def execute(self, context):
+        error = runtime.delete_take(context.scene, self.number)
+        if error:
+            self.report({"WARNING"}, error)
+            return {"CANCELLED"}
         return {"FINISHED"}
 
 
@@ -392,6 +428,38 @@ class TRACKER_LINK_PT_recording(bpy.types.Panel):
                 _wrapped(layout, runtime.notice(), "INFO")
             layout.label(text="Keys the camera while Blender plays")
         layout.prop(s, "record_sync_ms")
+
+
+MAX_TAKES_SHOWN = 12
+
+
+class TRACKER_LINK_PT_takes(bpy.types.Panel):
+    bl_label = "Takes"
+    bl_idname = "TRACKER_LINK_PT_takes"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Camera Link"
+    bl_parent_id = "TRACKER_LINK_PT_recording"
+
+    def draw(self, context):
+        layout = self.layout
+        takes = runtime.takes(context.scene)
+        if not takes:
+            layout.label(text="Each Record makes a take here", icon="INFO")
+            return
+        layout.enabled = runtime.recording_phase() == "idle"
+        column = layout.column(align=True)
+        for number, frames, current in takes[:MAX_TAKES_SHOWN]:
+            row = column.row(align=True)
+            text = "Take %d" % number
+            if frames is not None:
+                text += "   frames %d to %d" % frames
+            use = row.operator("tracker_link.use_take", text=text, icon="CHECKMARK" if current else "ACTION",
+                               depress=current)
+            use.number = number
+            row.operator("tracker_link.delete_take", text="", icon="X").number = number
+        if len(takes) > MAX_TAKES_SHOWN:
+            layout.label(text="%d older takes are in the Action Editor" % (len(takes) - MAX_TAKES_SHOWN))
 
 
 class TRACKER_LINK_PT_lens(bpy.types.Panel):
@@ -696,9 +764,12 @@ classes = (
     TRACKER_LINK_OT_clear_zero,
     TRACKER_LINK_OT_record,
     TRACKER_LINK_OT_stop_recording,
+    TRACKER_LINK_OT_use_take,
+    TRACKER_LINK_OT_delete_take,
     TRACKER_LINK_OT_preview_dof,
     TRACKER_LINK_PT_main,
     TRACKER_LINK_PT_recording,
+    TRACKER_LINK_PT_takes,
     TRACKER_LINK_PT_lens,
     TRACKER_LINK_PT_mapping,
     TRACKER_LINK_PT_markers,

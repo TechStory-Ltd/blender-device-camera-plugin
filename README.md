@@ -134,11 +134,18 @@ focus distance and f-stop:
   you stop, the last frames are still keyed (*"Finishing the take"* shows for a moment).
 * The take ends where the playback range ends, so it never records over itself. It also ends if you stop playback in
   Blender (Space) or scrub far ahead. Nothing is keyed before the frame you started on.
-* Recording is refused when there is no signal from the phone. Existing keys inside the take are replaced; keys outside
-  it stay.
+* Recording is refused when there is no signal from the phone.
+* **Each take is its own action, and earlier takes are kept.** The first take goes into an action named
+  `<camera> Take 1`; the panel names it when the take ends. Pressing Record again keeps that action in the file and
+  records into `<camera> Take 2`, a copy without the channels the phone drives, so the old take cannot fight the live
+  camera. Keys on anything else (scale, sensor size, a lens setting the phone does not drive) carry over into the copy.
+  A take that keys nothing leaves the camera on the action it had.
+* **Takes** (under Recording) lists the camera's takes, newest first, with the frames each one recorded; the take on the
+  camera has a check mark. Click a take to put it on the camera, its motion and its lens together. The X button deletes
+  a take after asking (Ctrl+Z brings it back). A take renamed by hand drops out of the list but is still in the Dope
+  Sheet's Action Editor.
 * **Sync offset** (milliseconds, positive = later) shifts the whole take, to line it up with video or audio that has a
   delay of its own.
-* The camera is still driven live while recording, so clear any old animation on it first.
 
 ## Control the timeline from the phone
 
@@ -241,6 +248,7 @@ All settings are in the **Camera Link** tab and are saved with the .blend file.
 | **Zero / Clear zero** | Make the phone's current pose the start point / go back to the phone's own pose |
 | **Phone buttons** | Act on the app's OSC buttons (default on) |
 | **Record / Stop recording** | Start or end a take |
+| **Takes** | Put an earlier take back on the camera, or delete one |
 | **Sync offset** | Shift a take against the timeline, in ms |
 | **Sensor size, Focal length, Depth of field** | Which lens values drive the camera |
 | **Link markers to the phone / Unlink** | Start or stop sending markers (the receiver must be running) |

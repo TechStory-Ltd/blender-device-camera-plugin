@@ -37,6 +37,10 @@ _message = ""  # an error or notice to show in the panel
 _lens_applied = lens.LensTargets()  # what was last written to the camera, for the panel
 _recorder = None  # a recorder.Recorder from Record until its last key is written (it keeps going a moment after Stop)
 _notice = ""  # a note about the last take, for the panel
+_take_name = ""  # the action name of the take being recorded, "<camera> Take N"
+_take_unnamed = []  # name suffixes of the take's datablocks that had no action at Record (their first key makes one)
+_take_swaps = []  # (datablock, its action before the take, its slot identifier), to undo a take that keyed nothing
+_take_copies = []  # (action set aside, its fake-user flag before), likewise
 _started_at = 0.0  # perf_counter seconds when the receiver was started
 _render_states = collections.deque(maxlen=240)  # recent timeline results: True where the camera was interpolated
 _prev_quat = None  # the last rotation written, so successive quaternions keep one sign (keys then interpolate well)
@@ -252,7 +256,8 @@ def _forget_rotation():
 
 
 def start_recording(scene):
-    """Arm a take: from now on, while Blender plays, the camera is keyed. Returns an error string, or None."""
+    """Arm a take: the camera gets a new action for it (an earlier take is kept, see `_start_take`), and from now on,
+    while Blender plays, the camera is keyed. Returns an error string, or None."""
     global _recorder, _notice
     s = scene.tracker_link
     rx = _receiver
@@ -265,9 +270,198 @@ def start_recording(scene):
     seen = rx.status().seconds_since_pose
     if seen is None or seen > 0.5:
         return "No signal from the phone, nothing to record"
+    _start_take(s.target, s, rx)
     fps = scene.render.fps / scene.render.fps_base
     key_delay = max(s.latency_ms / 1000.0, RECORD_MIN_KEY_DELAY) + max(0.0, -s.record_sync_ms / 1000.0)
     _recorder, _notice = recorder.Recorder(scene.frame_current, fps, key_delay, time.perf_counter()), ""
+    return None
+
+
+def _take_owners(obj, s, rx):
+    """(datablock, the paths the stream drives on it, suffix for its take action's name): the object's position and
+    rotation, and the camera data's focal length / focus / f-stop when they are driven and calibrated."""
+    owners = [(obj, ("location", "rotation_quaternion"), "")]
+    data = obj.data
+    if obj.type != "CAMERA" or data is None:
+        return owners
+    calibration = rx.latest_lens
+    paths = []
+    if s.drive_focal_length and calibration is not None and calibration.zoom_calibrated:
+        paths.append("lens")
+    if s.drive_dof and calibration is not None:
+        if calibration.focus_calibrated:
+            paths.append("dof.focus_distance")
+        if calibration.iris_calibrated:
+            paths.append("dof.aperture_fstop")
+    if paths:
+        owners.append((data, tuple(paths), " Lens"))
+    return owners
+
+
+def _start_take(obj, s, rx):
+    """Each take goes into its own action, and the earlier ones are kept. While playing, Blender sets an animated
+    property to its keyed value on every frame, so an earlier take left on the camera would fight the live pose and the
+    new take's view would stutter. So when the camera's action has keys on a channel the stream drives, that action is
+    set aside with a fake user (it stays in the file, pick it again in the Action Editor) and the camera gets a copy
+    named "<camera> Take N" without those channels; keys on anything else (scale, sensor) carry over. A camera with no
+    action gets one from the first key, and `_finish_take` names it.
+
+    From 4.4 the object and its camera data usually share one action (a slot each): one copy then serves both. A take
+    that keys nothing is undone by `_undo_take`."""
+    global _take_name, _take_unnamed, _take_swaps, _take_copies
+    _take_name = "%s Take %d" % (obj.name, animutil.next_take_number([a.name for a in bpy.data.actions], obj.name))
+    _take_unnamed, _take_swaps, _take_copies = [], [], []
+    copies = {}  # old action (as_pointer) -> its copy, for an action the object and its data share
+    for owner, paths, suffix in _take_owners(obj, s, rx):
+        anim = owner.animation_data
+        old = anim.action if anim is not None else None
+        if old is None:
+            _take_unnamed.append(suffix)
+            continue
+        new = copies.get(old.as_pointer())
+        if new is None:
+            if not any(fc.data_path in paths for fc in animutil.fcurves_of(owner)):
+                continue  # nothing in it fights the live camera: the take is keyed into this action
+            _take_copies.append((old, old.use_fake_user))
+            old.use_fake_user = True
+            new = old.copy()
+            new.use_fake_user = True  # every take stays in the file when another is put on the camera
+            new.name = _take_name + suffix
+            copies[old.as_pointer()] = new
+        identifier = animutil.slot_identifier(anim)
+        _take_swaps.append((owner, old, identifier))
+        anim.action = new
+        animutil.bind_slot(anim, identifier)
+        animutil.remove_fcurves(owner, paths)
+
+
+def _undo_take():
+    """A take that keyed nothing leaves the camera as it was: its earlier actions back, the empty copies removed."""
+    global _take_swaps, _take_copies
+    swaps, copies, _take_swaps, _take_copies = _take_swaps, _take_copies, [], []
+    try:
+        made = {owner.animation_data.action.as_pointer(): owner.animation_data.action for owner, _old, _id in swaps}
+        for owner, old, identifier in swaps:
+            owner.animation_data.action = old
+            animutil.bind_slot(owner.animation_data, identifier)
+        for old, fake_user in copies:
+            old.use_fake_user = fake_user
+        for action in made.values():
+            bpy.data.actions.remove(action)
+    except ReferenceError:  # the camera or an action was deleted meanwhile: nothing left to put back
+        pass
+
+
+def _name_new_actions(obj):
+    """Name the actions the take's first keys created, as `_start_take` would have (an action the camera data shares
+    with the object keeps the object's name). Returns the object's action name."""
+    obj_anim = obj.animation_data
+    obj_action = obj_anim.action if obj_anim is not None else None
+    if obj_action is not None and "" in _take_unnamed:
+        obj_action.name = _take_name
+        obj_action.use_fake_user = True
+    data_anim = getattr(obj.data, "animation_data", None) if obj.data is not None else None
+    data_action = data_anim.action if data_anim is not None else None
+    if data_action is not None and " Lens" in _take_unnamed and data_action != obj_action:
+        data_action.name = _take_name + " Lens"
+        data_action.use_fake_user = True
+    return obj_action.name if obj_action is not None else None
+
+
+# --- the takes list ---
+
+def take_camera(scene):
+    """The camera the takes belong to: the add-on's camera, else the scene camera."""
+    s = scene.tracker_link
+    return s.target if s.target is not None else scene.camera
+
+
+def takes(scene):
+    """The camera's takes, newest first: (number, (first frame, last frame) or None, is on the camera now). A take is an
+    action named "<camera> Take N" (and "<camera> Take N Lens" for the camera data, before Blender 4.4)."""
+    obj = take_camera(scene)
+    if obj is None:
+        return []
+    anim = obj.animation_data
+    on_camera = anim.action.name if anim is not None and anim.action is not None else None
+    result = []
+    for number, obj_name, lens_name in animutil.takes_of([a.name for a in bpy.data.actions], obj.name):
+        action = bpy.data.actions.get(obj_name or lens_name)
+        frames = animutil.key_range(action, KEYED_PATHS)  # the recorded channels only, not keys carried over
+        result.append((number, frames, obj_name is not None and obj_name == on_camera))
+    return result
+
+
+def _find_take(obj, number):
+    for entry in animutil.takes_of([a.name for a in bpy.data.actions], obj.name):
+        if entry[0] == number:
+            return entry
+    return None
+
+
+def _put_action(owner, action, id_type):
+    """Animate `owner` with `action`, bound to the slot it had or one for its type. The action it leaves stays in the
+    file (fake user)."""
+    anim = owner.animation_data or owner.animation_data_create()
+    current = anim.action
+    if current is not None and current != action:
+        current.use_fake_user = True
+    identifier = animutil.slot_identifier(anim)
+    anim.action = action
+    animutil.bind_slot(anim, identifier, id_type)
+
+
+def use_take(scene, number):
+    """Put take `number` on the camera: its motion, and its lens (focal length, focus, f-stop) on the camera data. A
+    lens animated by another take is taken off when this take has no lens keys. Returns an error string, or None."""
+    if _recorder is not None:
+        return "Wait for the take being recorded to end"
+    obj = take_camera(scene)
+    if obj is None:
+        return "No camera"
+    entry = _find_take(obj, number)
+    if entry is None:
+        return "Take %d is not in this file any more" % number
+    _number, obj_name, lens_name = entry
+    obj_action = bpy.data.actions.get(obj_name) if obj_name else None
+    if obj_action is not None:
+        if obj.rotation_mode != "QUATERNION":
+            obj.rotation_mode = "QUATERNION"
+        _put_action(obj, obj_action, "OBJECT")
+    data = obj.data if obj.type == "CAMERA" else None
+    if data is None:
+        return None
+    if lens_name:
+        lens_action = bpy.data.actions.get(lens_name)
+    elif animutil.has_slot_for(obj_action, "CAMERA"):
+        lens_action = obj_action
+    else:
+        lens_action = None
+    if lens_action is not None:
+        _put_action(data, lens_action, "CAMERA")
+    else:
+        anim = data.animation_data
+        if anim is not None and anim.action is not None and animutil.takes_of([anim.action.name], obj.name):
+            anim.action.use_fake_user = True
+            anim.action = None  # another take's lens: not this take's
+    return None
+
+
+def delete_take(scene, number):
+    """Remove take `number`'s actions from the file (the camera is left unanimated if it was on). Returns an error
+    string, or None."""
+    if _recorder is not None:
+        return "Wait for the take being recorded to end"
+    obj = take_camera(scene)
+    if obj is None:
+        return "No camera"
+    entry = _find_take(obj, number)
+    if entry is None:
+        return "Take %d is not in this file any more" % number
+    for name in entry[1:]:
+        action = bpy.data.actions.get(name) if name else None
+        if action is not None:
+            bpy.data.actions.remove(action)
     return None
 
 
@@ -296,14 +490,21 @@ def stop_recording(immediate=False):
 
 
 def _finish_take(obj):
-    """The take is over and every frame is keyed: make the keys linear and keep the summary for the panel."""
+    """The take is over and every frame is keyed: make the keys linear, name a newly made action, and keep the summary
+    for the panel."""
     global _recorder, _notice
     rec, _recorder = _recorder, None
     if rec is None:
         return
-    if obj is not None:
+    action_name = None
+    if not rec.keys:
+        _undo_take()
+    elif obj is not None:
         _make_linear(obj, rec.first_frame, rec.last_frame)
+        action_name = _name_new_actions(obj)
     _notice = rec.summary()
+    if rec.keys and action_name:
+        _notice += '. Action "%s"' % action_name
 
 
 def _make_linear(obj, first, last):
