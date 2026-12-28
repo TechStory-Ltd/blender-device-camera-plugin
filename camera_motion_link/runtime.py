@@ -26,7 +26,11 @@ FSTOP_EPSILON = 0.01
 SENSOR_EPSILON_MM = 0.001
 RECORD_GRACE_SECONDS = 0.5  # playback gets this long to start after Record before its absence ends the take
 RECORD_MIN_KEY_DELAY = 0.15  # a frame is keyed this long after the playhead passed it, so samples exist on both sides
-KEYED_PATHS = ("location", "rotation_quaternion", "lens", "dof.focus_distance", "dof.aperture_fstop")
+LET_GO_SECONDS = 0.5  # with no pose for this long (and the Latency played out) the camera is left alone; the panel says "No signal"
+MOTION_PATHS = ("location", "rotation_quaternion")
+KEYED_PATHS = MOTION_PATHS + ("lens", "dof.focus_distance", "dof.aperture_fstop")
+
+TakeKey = collections.namedtuple("TakeKey", "frame position rotation focal_mm focus_distance fstop")  # a lens value of None is not keyed
 
 _receiver = None
 _scene_name = ""
@@ -37,6 +41,8 @@ _message = ""  # an error or notice to show in the panel
 _lens_applied = lens.LensTargets()  # what was last written to the camera, for the panel
 _recorder = None  # a recorder.Recorder from Record until its last key is written (it keeps going a moment after Stop)
 _notice = ""  # a note about the last take, for the panel
+_take_keys = []  # the take's TakeKey per frame, written to the camera when it ends
+_take_camera = ""  # the name of the camera the take began on
 _take_name = ""  # the action name of the take being recorded, "<camera> Take N"
 _take_unnamed = []  # name suffixes of the take's datablocks that had no action at Record (their first key makes one)
 _take_swaps = []  # (datablock, its action before the take, its slot identifier), to undo a take that keyed nothing
@@ -257,8 +263,9 @@ def _forget_rotation():
 
 def start_recording(scene):
     """Arm a take: the camera gets a new action for it (an earlier take is kept, see `_start_take`), and from now on,
-    while Blender plays, the camera is keyed. Returns an error string, or None."""
-    global _recorder, _notice
+    while Blender plays, the frames are collected; `_write_take` keys them when the take ends. Returns an error string, or
+    None."""
+    global _recorder, _notice, _take_keys, _take_camera
     s = scene.tracker_link
     rx = _receiver
     if rx is None:
@@ -271,6 +278,7 @@ def start_recording(scene):
     if seen is None or seen > 0.5:
         return "No signal from the phone, nothing to record"
     _start_take(s.target, s, rx)
+    _take_keys, _take_camera = [], s.target.name
     fps = scene.render.fps / scene.render.fps_base
     key_delay = max(s.latency_ms / 1000.0, RECORD_MIN_KEY_DELAY) + max(0.0, -s.record_sync_ms / 1000.0)
     _recorder, _notice = recorder.Recorder(scene.frame_current, fps, key_delay, time.perf_counter()), ""
@@ -476,27 +484,32 @@ def stop_recording(immediate=False):
     if immediate:
         scene = bpy.data.scenes.get(_scene_name)
         rx = _receiver
-        target = None
         if scene is not None and rx is not None:
             s = scene.tracker_link
-            target = s.target
             try:
                 rec.pump(time.perf_counter(), _render_at(rx, s, _scale(scene, s, rx)), _key_function(scene, s, rx, rec), force=True)
             except Exception:  # losing the last few frames of a take is better than failing to stop
                 traceback.print_exc()
-        _finish_take(target)
+        _finish_take()
         return _notice
     return None
 
 
-def _finish_take(obj):
-    """The take is over and every frame is keyed: make the keys linear, name a newly made action, and keep the summary
-    for the panel."""
-    global _recorder, _notice
+def _finish_take():
+    """The take is over and every frame is collected: write the keys, make them linear, name a newly made action, and keep
+    the summary for the panel."""
+    global _recorder, _notice, _take_keys
     rec, _recorder = _recorder, None
+    keys, _take_keys = _take_keys, []
     if rec is None:
         return
+    obj = bpy.data.objects.get(_take_camera)
+    if obj is None and keys:
+        _notice = "The take was lost: its camera was deleted or renamed while it recorded"
+        return
     action_name = None
+    if keys:
+        _write_take(obj, keys)
     if not rec.keys:
         _undo_take()
     elif obj is not None:
@@ -532,39 +545,55 @@ def _render_at(rx, s, scale):
 
 
 def _key_function(scene, s, rx, rec):
+    """Collects one frame of the take. The camera is not keyed yet: while Blender plays it sets every keyed property to its
+    keys on each new frame, and with the take's own keys (a moment behind the playhead) on the camera, the live view would
+    jump back to them and forward again."""
     def key(frame, render):
-        obj = s.target
-        if obj is None:
-            return
         position, rotation = _placement(render)
-        rotation = rec.align(rotation)
-        # keyframe_insert keys the value the property has now, so set it, key it, and put the live value back.
-        saved_location, saved_rotation = obj.location.copy(), obj.rotation_quaternion.copy()
-        obj.location = Vector(position)
-        obj.rotation_quaternion = Quaternion(rotation)
-        obj.keyframe_insert(data_path="location", frame=frame)
-        obj.keyframe_insert(data_path="rotation_quaternion", frame=frame)
-        obj.location, obj.rotation_quaternion = saved_location, saved_rotation
-        data = obj.data
-        if obj.type != "CAMERA" or data is None:
-            return
         t = lens.targets(
             render.zoom, render.focus, render.iris, rx.latest_lens,
             s.drive_focal_length, s.drive_dof, markers.scene_unit_scale(scene), False,
         )
-        if t.focal_mm is not None:
-            saved, data.lens = data.lens, t.focal_mm
-            data.keyframe_insert(data_path="lens", frame=frame)
-            data.lens = saved
-        if t.focus_distance is not None:
-            saved, data.dof.focus_distance = data.dof.focus_distance, t.focus_distance
-            data.dof.keyframe_insert(data_path="focus_distance", frame=frame)
-            data.dof.focus_distance = saved
-        if t.fstop is not None:
-            saved, data.dof.aperture_fstop = data.dof.aperture_fstop, t.fstop
-            data.dof.keyframe_insert(data_path="aperture_fstop", frame=frame)
-            data.dof.aperture_fstop = saved
+        _take_keys.append(TakeKey(frame, tuple(position), tuple(rec.align(rotation)), t.focal_mm, t.focus_distance, t.fstop))
     return key
+
+
+def _write_take(obj, keys):
+    """Key the collected frames on the camera, and leave it where the live pose had put it."""
+    if obj.rotation_mode != "QUATERNION":
+        obj.rotation_mode = "QUATERNION"
+    _key_channel(obj, obj, "location", [(k.frame, k.position) for k in keys])
+    _key_channel(obj, obj, "rotation_quaternion", [(k.frame, k.rotation) for k in keys])
+    data = obj.data
+    if obj.type == "CAMERA" and data is not None:
+        _key_channel(data, data, "lens", [(k.frame, k.focal_mm) for k in keys])
+        _key_channel(data, data.dof, "focus_distance", [(k.frame, k.focus_distance) for k in keys], "dof.")
+        _key_channel(data, data.dof, "aperture_fstop", [(k.frame, k.fstop) for k in keys], "dof.")
+
+
+def _key_channel(owner, holder, name, values, prefix=""):
+    """Key property `name` of `holder` (the datablock `owner`, or a part of it, whose data path starts with `prefix`) at each
+    (frame, value). Blender makes the action, the slot and the curves with the first key; the others are put into the curves
+    in one go, because keying them one by one takes the time of the square of the take's length."""
+    values = [(frame, value) for frame, value in values if value is not None]
+    if not values:
+        return  # this channel was not driven
+    saved = getattr(holder, name)
+    saved = saved.copy() if hasattr(saved, "copy") else saved
+
+    def insert(some):
+        for frame, value in some:  # keyframe_insert keys the value the property has now
+            setattr(holder, name, value)
+            holder.keyframe_insert(data_path=name, frame=frame)
+
+    insert(values[:1])
+    curves = [fc for fc in animutil.fcurves_of(owner) if fc.data_path == prefix + name]
+    if curves and all(len(fc.keyframe_points) == 1 for fc in curves):
+        for fc in curves:
+            animutil.append_keys(fc, [(f, v[fc.array_index] if hasattr(v, "__len__") else v) for f, v in values[1:]])
+    else:
+        insert(values[1:])  # the curve has other keys to fit in between
+    setattr(holder, name, saved)
 
 
 def tick():
@@ -592,8 +621,11 @@ def tick():
         render = None if obj is None else rx.render(time.perf_counter_ns(), int(s.latency_ms * 1e6), _converter(s, scale), _local_context(scene, s, rx, scale))
         if render is not None:
             _render_states.append(render.state == "interpolated")
-            _apply(obj, render)
-            _apply_lens(obj, render, s, scene, rx.latest_lens)
+            if _phone_is_live(rx, s):
+                keyed = _played_paths(obj)
+                if not keyed.intersection(MOTION_PATHS):
+                    _apply(obj, render)
+                _apply_lens(obj, render, s, scene, rx.latest_lens, keyed)
         if markers.is_linked():
             markers.step(scene, s, rx, stream_transform())
         if _recorder is not None:
@@ -615,6 +647,28 @@ def tick():
         stop()
         return None
     return TICK_SECONDS
+
+
+def _phone_is_live(rx, s):
+    """Whether poses are arriving. When they have stopped the last one is not written again and again: the camera stays where
+    it is, and is free to be scrubbed, moved by hand or animated."""
+    since = rx.seconds_since_pose()
+    return since is not None and since <= LET_GO_SECONDS + s.latency_ms / 1000.0
+
+
+def _played_paths(obj):
+    """The camera's properties that belong to its action right now: the keyed ones, while Blender plays. Blender sets them on
+    every frame, so writing the live pose as well would throw the camera back and forth between the two. A take being recorded
+    is not on the camera yet, so the camera is live then."""
+    if _recorder is not None or not playback.is_playing():
+        return set()
+    return animutil.animated_paths(obj) | animutil.animated_paths(obj.data)
+
+
+def playing_take(scene):
+    """For the panel: whether the camera is following its own keys, not the phone, because Blender is playing them."""
+    obj = scene.tracker_link.target
+    return is_running() and obj is not None and bool(_played_paths(obj).intersection(MOTION_PATHS))
 
 
 def _placement(render):
@@ -653,15 +707,16 @@ def _record_step(scene, s, rx):
             rec.close("playback stopped")
     rec.pump(now, _render_at(rx, s, _scale(scene, s, rx)), _key_function(scene, s, rx, rec))
     if not rec.active:
-        _finish_take(s.target)
+        _finish_take()
 
 
-def _apply_lens(obj, render, s, scene, lens_msg):
+def _apply_lens(obj, render, s, scene, lens_msg, keyed=frozenset()):
     """Sensor size, zoom -> focal length, and (if asked) focus/iris -> depth of field, for the channels the app has
-    calibrated."""
+    calibrated. The paths in `keyed` are being played from the camera's action and are left to it; when that is the camera's
+    motion, all of the lens is left alone, so a take is not seen through the phone's lens of now."""
     global _lens_applied
     data = obj.data
-    if obj.type != "CAMERA" or data is None:
+    if obj.type != "CAMERA" or data is None or keyed.intersection(MOTION_PATHS):
         return
     t = lens.targets(
         render.zoom, render.focus, render.iris, lens_msg,
@@ -672,14 +727,14 @@ def _apply_lens(obj, render, s, scene, lens_msg):
             data.sensor_width = t.sensor_width_mm
         if abs(data.sensor_height - t.sensor_height_mm) > SENSOR_EPSILON_MM:
             data.sensor_height = t.sensor_height_mm
-    if t.focal_mm is not None and abs(data.lens - t.focal_mm) > FOCAL_EPSILON_MM:
+    if t.focal_mm is not None and "lens" not in keyed and abs(data.lens - t.focal_mm) > FOCAL_EPSILON_MM:
         data.lens = t.focal_mm
     if t.focus_distance is not None or t.fstop is not None:
         if not data.dof.use_dof:
             data.dof.use_dof = True
-        if t.focus_distance is not None and abs(data.dof.focus_distance - t.focus_distance) > FOCUS_EPSILON:
+        if t.focus_distance is not None and "dof.focus_distance" not in keyed and abs(data.dof.focus_distance - t.focus_distance) > FOCUS_EPSILON:
             data.dof.focus_distance = t.focus_distance
-        if t.fstop is not None and abs(data.dof.aperture_fstop - t.fstop) > FSTOP_EPSILON:
+        if t.fstop is not None and "dof.aperture_fstop" not in keyed and abs(data.dof.aperture_fstop - t.fstop) > FSTOP_EPSILON:
             data.dof.aperture_fstop = t.fstop
     _lens_applied = t
 

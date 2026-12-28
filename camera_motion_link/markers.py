@@ -123,20 +123,20 @@ def sources(scene):
 def reference_state(scene, s, transform, scale):
     """The Ref marker as Blender evaluates it right now, in the stream frame and wire units (``receiver.RefState``), for a reference-local
     camera: the same place and heading the marker link would send, taken from the
-    scene this tick. None when there is no Ref marker or it is not one this supports: an object marker that is a point or has its
-    anchor at the base (the first version takes the middle of the base as the reference, so a CENTRE or TOP anchor sends the world pose; the
-    marker's height is metres and so is the wire, so this is a scope decision and not a units problem). `scale` is
+    scene this tick. None when there is no Ref marker or it is not an object marker. The reference is the middle of the marker's base
+    (a point itself); with a CENTRE or TOP anchor (``base`` False) it serves only a camera whose height is the phone's own. `scale` is
     the Blender units per wire unit the camera uses (``runtime._scale``)."""
     for key, _name, kind, item, st in keyed_sources(scene):
         if "REF" not in roles_of(st):
             continue
-        if kind != "OBJECT" or (st.shape != "POINT" and getattr(st, "anchor", "CENTRE") != "BASE"):
+        if kind != "OBJECT":
             return None
+        base = st.shape == "POINT" or getattr(st, "anchor", "CENTRE") == "BASE"
         geo = _object_geometry(key, item, st, scene, bpy.context.evaluated_depsgraph_get())
         if geo is None:
             return None
         framing = ms.Framing(scale, (s.flip_x, s.flip_y, s.flip_z), transform)
-        return receiver.RefState(key, tuple(framing.point((geo.x, geo.y, geo.z))), framing.yaw(geo.yaw), ml.REF_FOLLOW[s.ref_follow])
+        return receiver.RefState(key, tuple(framing.point((geo.x, geo.y, geo.z))), framing.yaw(geo.yaw), ml.REF_FOLLOW[s.ref_follow], base)
     return None
 
 

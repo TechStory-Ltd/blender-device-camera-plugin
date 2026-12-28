@@ -348,9 +348,14 @@ class TRACKER_LINK_PT_main(bpy.types.Panel):
                 layout.label(
                     text="Receiving %d Hz, jitter %.0f ms" % (st.poses_per_second, st.spread_ms), icon="CHECKMARK"
                 )
+                if st.latency_ms is not None:
+                    # Clock sync with the phone: capture on the phone to arrival here.
+                    layout.label(text="Arrives %.0f ms after capture (clock \u00b1%.1f ms)" % (st.latency_ms, st.clock_uncertainty_ms or 0.0), icon="TIME")
                 smooth = runtime.smooth_fraction()
                 if smooth is not None and smooth < 0.9:
                     hint = "Smooth %d%%: raise Latency" % round(smooth * 100)
+            if runtime.playing_take(context.scene):
+                hint = "Playing the camera's keys, not the phone"
         else:
             layout.label(text="Stopped", icon="RADIOBUT_OFF")
         if hint:
@@ -416,12 +421,12 @@ class TRACKER_LINK_PT_recording(bpy.types.Panel):
         phase = runtime.recording_phase()
         if phase == "recording":
             if keys:
-                layout.label(text="Recording: %d frames keyed (%d to %d)" % (keys, first, last), icon="REC")
+                layout.label(text="Recording: %d frames (%d to %d)" % (keys, first, last), icon="REC")
             else:
                 layout.label(text="Recording: waiting for the playhead", icon="REC")
             layout.operator("tracker_link.stop_recording", icon="SNAP_FACE")
         elif phase == "finishing":
-            layout.label(text="Finishing the take: %d frames keyed" % keys, icon="TIME")
+            layout.label(text="Finishing the take: %d frames" % keys, icon="TIME")
         else:
             layout.operator("tracker_link.record", icon="REC")
             if runtime.notice():

@@ -4,9 +4,10 @@
 
 A frame is keyed from the phone's pose at the time the playhead was on it, not from whatever the camera shows when the
 playhead is noticed. The pose comes from the receiver's timeline (capture times mapped onto this machine's clock), the
-time comes from `FrameClock`, and a frame is only keyed once the timeline has had `key_delay` seconds to receive the
+time comes from `FrameClock`, and a frame is only taken once the timeline has had `key_delay` seconds to receive the
 packets for that moment, so there are samples on both sides of it. Frames are therefore keyed a little behind the
-playhead, in order, each exactly once; stopping flushes the ones still waiting.
+playhead, in order, each exactly once; stopping flushes the ones still waiting. (`key()` only collects the values: the
+keyframes are written when the take is over, see `runtime._write_take`.)
 
 A take also ends by itself where it should: when the playhead goes back (the playback range looped) or jumps far ahead
 (someone scrubbed), so it never writes over what it already recorded.

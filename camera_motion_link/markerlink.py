@@ -87,6 +87,14 @@ def encode_roles(rev: int, focus: str = "", aim: str = "", ref: str = "", ref_fo
     return _message("/livetracker/marker/roles", "isssii", payload)
 
 
+CAP_OWN_HEIGHT = 1  # the receiver can place a camera whose height is the phone's own (the app's Ref height Smooth and Ground)
+
+
+def encode_caps(bits: int = CAP_OWN_HEIGHT) -> bytes:
+    """What this receiver can do. To a sender that does not say so the phone sends the finished world pose instead."""
+    return _message("/livetracker/marker/caps", "i", struct.pack(">i", bits))
+
+
 def _wrap_int32(value: int) -> int:
     value &= 0xFFFFFFFF
     return value - (1 << 32) if value >= (1 << 31) else value
