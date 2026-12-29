@@ -1,11 +1,12 @@
 schema_version = "1.0.0"
 
 id = "camera_motion_link"
-version = "1.1.0"
+version = "1.2.0"
 name = "Camera Motion Link"
 tagline = "Drive a camera live from a phone tracker over OSC"
 maintainer = "TechStory LTD <contact@techstory.org.uk>"
 type = "add-on"
+website = "https://techstory.org.uk/guides/blender.html"
 
 tags = ["Animation", "Camera", "Tracking"]
 

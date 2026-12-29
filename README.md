@@ -82,6 +82,10 @@ sent back to the phone as markers to aim at and hold focus on.
 phone's own clock, so Wi-Fi jitter and late packets do not show in the picture. More latency hides more jitter but adds
 lag; 0 shows the newest pose at once. If the panel says *"Smooth 80%: raise Latency"*, raise it.
 
+With Camera Motion Studio 1.6 or newer the panel also shows how long a pose takes from the phone's sensor to Blender, for
+example *"Arrives 15 ms after capture"*, and the phone shows the same number on its status line. It is measured; there is
+nothing to set up.
+
 ## Place the camera with Zero
 
 At first the camera sits at the world origin, wherever the phone started. To put it where you want it:
@@ -130,8 +134,10 @@ focus distance and f-stop:
 ![The take in the Dope Sheet](images/13_dopesheet_take.png)
 
 * Each frame is keyed from the phone's pose **at the moment the playhead was on that frame**, using the phone's own
-  timestamps, so the take is even however the network behaved. Frames are keyed about 0.15 s behind the playhead; when
-  you stop, the last frames are still keyed (*"Finishing the take"* shows for a moment).
+  timestamps, so the take is even however the network behaved. Frames are taken about 0.15 s behind the playhead; when
+  you stop, the last frames are still taken (*"Finishing the take"* shows for a moment).
+* **The keys appear when the take ends**, all at once, so they cannot disturb the live view while you record. Until then the
+  take is only in memory: let it end before you save or close the file.
 * The take ends where the playback range ends, so it never records over itself. It also ends if you stop playback in
   Blender (Space) or scrub far ahead. Nothing is keyed before the frame you started on.
 * Recording is refused when there is no signal from the phone.
@@ -144,6 +150,10 @@ focus distance and f-stop:
   camera has a check mark. Click a take to put it on the camera, its motion and its lens together. The X button deletes
   a take after asking (Ctrl+Z brings it back). A take renamed by hand drops out of the list but is still in the Dope
   Sheet's Action Editor.
+* **Playing a take back**: while Blender plays, a camera with keys follows them and not the phone, so the receiver can stay
+  on. When playback stops, the phone drives the camera again if it is streaming.
+* **When the phone stops streaming** the camera stays where it is, and after half a second you can scrub the timeline or move
+  the camera by hand with the receiver still on.
 * **Sync offset** (milliseconds, positive = later) shifts the whole take, to line it up with video or audio that has a
   delay of its own.
 
@@ -226,6 +236,10 @@ The **Scene markers** panel is in the **Camera Link** tab, below the connection 
    marker is placed relative to it directly in Blender, so it does not lag behind a moving Ref. Recording still keys the
    phone's world pose. Use a camera that is not parented to anything.
 
+   How the camera takes the Ref's ups and downs is chosen on the phone (a Camera Motion Studio version that has **Ref height**
+   in its Scene tab): *Follow* takes them as they are, *Smooth* leaves out footsteps and jumps and follows climbs and falls
+   softly, and *Ground* leaves them all out, so the camera stays level.
+
 Markers go through the same units, *Position scale*, flips and **Zero** as the camera, so a marker stands where the camera
 would see it.
 
@@ -296,7 +310,8 @@ Check that:
 ## Good to know
 
 * The camera is driven through its own (local) transform, so a parented camera is placed relative to its parent.
-* While the receiver runs it sets the camera's transform on every update, so an animated camera will fight it.
+* While the phone is streaming it moves the camera, so keys on the camera show only while Blender plays, not when you scrub.
+  To scrub a take, stop the stream on the phone or press **Stop** in the panel.
 * Settings are saved per .blend file.
 
 ## License

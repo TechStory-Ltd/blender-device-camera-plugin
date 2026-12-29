@@ -42,6 +42,7 @@ class RefState:
     offset: tuple
     yaw_deg: float
     follow: Optional[int] = None  # None for older fixture producers
+    base: bool = True  # `offset` is the marker's aim point too; else only its x and y are (aim points differ in height)
 
 
 @dataclass(frozen=True)
@@ -165,7 +166,10 @@ def _local_render(a: osc.RefPose, b: Optional[osc.RefPose], frac: float, local: 
     if local is None or a.mode != osc.MODE_REF_LOCAL or (b is not None and not a.same_reference(b)):
         return None
     ref = local.ref()
-    if ref is None or ref.key != a.ref_key or (ref.follow is not None and ref.follow != a.follow):
+    if ref is None or ref.key != a.ref_key or (ref.follow is not None and ref.follow != a.follow & osc.FOLLOW_HEADING):
+        return None
+    own_height = a.follow & osc.FOLLOW_OWN_HEIGHT  # the phone's own: the marker's is left out
+    if not ref.base and not own_height:
         return None
     qa = mathutil.wire_quaternion(*a.local[3:])
     if b is None:
@@ -174,9 +178,9 @@ def _local_render(a: osc.RefPose, b: Optional[osc.RefPose], frac: float, local: 
         position = mathutil.lerp3(a.local[:3], b.local[:3], frac)
         q = mathutil.quat_slerp(qa, mathutil.wire_quaternion(*b.local[3:]), frac)
         zoom, focus, iris = (x + (y - x) * frac for x, y in ((a.zoom, b.zoom), (a.focus, b.focus), (a.iris, b.iris)))
-    turn = mathutil.quat_from_axis_angle((0.0, 0.0, 1.0), ref.yaw_deg if a.follow == 1 else 0.0)
+    turn = mathutil.quat_from_axis_angle((0.0, 0.0, 1.0), ref.yaw_deg if a.follow & osc.FOLLOW_HEADING else 0.0)
     turned = mathutil.quat_rotate(turn, position)
-    world_position = (turned[0] + ref.offset[0], turned[1] + ref.offset[1], turned[2] + ref.offset[2])
+    world_position = (turned[0] + ref.offset[0], turned[1] + ref.offset[1], turned[2] + (0.0 if own_height else ref.offset[2]))
     world_q = mathutil.quat_normalize(mathutil.quat_mul(turn, q))
     pos, rot = local.place(world_position, world_q)
     return Render(pos, rot, zoom, focus, iris, state)
@@ -215,6 +219,66 @@ def _blend(a, b, frac: float, convert: Convert, local: Optional[LocalContext], s
     )
 
 
+MAX_SYNCED_PHONES = 16  # clocks kept, one per phone address
+
+
+class ClockSync:
+    """Clock sync with the phone: from each `/livetracker/time/ack` the NTP offset that takes a phone
+    capture time to this receiver's clock, keeping the exchange with the smallest round trip of the last ``window_ns``; then the latency of
+    every pose, capture on the phone to arrival here, and its median over the last ``latency_window_ns``. Pure: the caller passes times.
+
+    One per phone: each phone has a clock of its own."""
+
+    def __init__(self, window_ns: int = 10_000_000_000, latency_window_ns: int = 2_000_000_000):
+        self.window_ns = window_ns
+        self.latency_window_ns = latency_window_ns
+        self.reset()
+
+    def reset(self) -> None:
+        self._exchanges: collections.deque = collections.deque()  # (at_ns, rtt_ns, offset_ns)
+        self.reset_latency()
+        self.offset_ns: Optional[int] = None
+        self.rtt_ns: Optional[int] = None
+
+    def reset_latency(self) -> None:
+        """Forget the poses and keep the clock: another camera of the same phone, or none, is listened to from now on."""
+        self._latencies: collections.deque = collections.deque()  # (arrival_ns, arrival_ns - capture_ns): the offset is taken off when read
+        self._last_capture_ns: Optional[int] = None
+
+    def add_ack(self, ack: osc.TimeAck, now_ns: int) -> bool:
+        """False when the four times cannot be right (and nothing changes)."""
+        rtt = (ack.t4 - ack.t1) - (ack.t3 - ack.t2)
+        if ack.t4 < ack.t1 or ack.t3 < ack.t2 or rtt < 0:
+            return False
+        offset = ((ack.t2 - ack.t1) + (ack.t3 - ack.t4)) // 2
+        if self.offset_ns is not None and abs(offset - self.offset_ns) > 10_000_000_000:
+            self.reset()  # the phone restarted (a new capture clock): start again
+        self._exchanges.append((now_ns, rtt, offset))
+        while self._exchanges and self._exchanges[0][0] < now_ns - self.window_ns:
+            self._exchanges.popleft()
+        _, self.rtt_ns, self.offset_ns = min(self._exchanges, key=lambda e: e[1])
+        return True
+
+    def add_pose(self, capture_ns: int, arrival_ns: int) -> None:
+        # The phone sends its newest pose again when the stream outruns its sensor: only the first arrival says how long it took.
+        if self.offset_ns is None or capture_ns == self._last_capture_ns:
+            return
+        self._last_capture_ns = capture_ns
+        self._latencies.append((arrival_ns, arrival_ns - capture_ns))
+        while self._latencies and self._latencies[0][0] < arrival_ns - self.latency_window_ns:
+            self._latencies.popleft()
+
+    def latency_ns(self, now_ns: int) -> Optional[int]:
+        """Median latency of the poses of the last ``latency_window_ns``, by the best offset known now. None before the clocks are synced,
+        when no pose came lately (the stream stopped), and while it comes out negative: no pose arrives before it was captured, so the
+        offset is still a poor one (the first exchange after the stream starts can be slow)."""
+        values = sorted(v for at, v in self._latencies if at >= now_ns - self.latency_window_ns)
+        if not values or self.offset_ns is None:
+            return None
+        latency = values[len(values) // 2] - self.offset_ns
+        return latency if latency >= 0 else None
+
+
 @dataclass(frozen=True)
 class Status:
     running: bool
@@ -231,6 +295,8 @@ class Status:
     link_roles: Optional[osc.LinkRoles] = None  # the roles in force on the phone's live scene, if heard in the last 5 s
     link_roles_count: int = 0  # how many role reports have arrived: a new one is a new number
     units: Optional[osc.Units] = None  # the unit the stream named for its positions, if it has (metres are assumed until then)
+    clock_uncertainty_ms: Optional[float] = None  # clock sync: half the best round trip, None until the phone has synced
+    latency_ms: Optional[float] = None  # capture on the phone to arrival here, median of the last 2 s, None until synced
 
 
 class Receiver:
@@ -275,6 +341,7 @@ class Receiver:
         self._sock: Optional[socket.socket] = None
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
+        self._clock_syncs: dict = {}  # phone address -> ClockSync; under the lock
 
     # --- control (main thread) ---
 
@@ -322,6 +389,16 @@ class Receiver:
                 self._lens = None  # it described the previous camera
                 self._ref_identity = self._ref_seq = None
                 self._retired_ref_sessions.clear()
+                for sync in self._clock_syncs.values():
+                    sync.reset_latency()
+
+    def _clock_sync_of(self, phone_ip: str) -> ClockSync:
+        """The clock sync with one phone, made at its first ack. Call with the lock held."""
+        sync = self._clock_syncs.pop(phone_ip, None) or ClockSync()
+        self._clock_syncs[phone_ip] = sync  # the newest last, so the longest silent phone is the one dropped
+        while len(self._clock_syncs) > MAX_SYNCED_PHONES:
+            del self._clock_syncs[next(iter(self._clock_syncs))]
+        return sync
 
     def reset_timeline(self) -> None:
         with self._lock:
@@ -359,11 +436,18 @@ class Receiver:
             except queue.Empty:
                 return out
 
+    def seconds_since_pose(self) -> Optional[float]:
+        """How long ago the last pose arrived, None before the first. The same number `status()` has, cheap enough for every tick."""
+        last = self._last_pose_ns
+        return None if last is None else (self._clock_ns() - last) / 1e9
+
     def status(self) -> Status:
         now = self._clock_ns()
         with self._lock:
             while self._arrivals and self._arrivals[0] < now - 1_000_000_000:
                 self._arrivals.popleft()
+            sync = self._clock_syncs.get(self._phone_ip)  # of the phone whose camera is shown
+            latency = None if sync is None else sync.latency_ns(now)
             return Status(
                 running=self.running,
                 error=self._error,
@@ -379,6 +463,8 @@ class Receiver:
                 link=self._link if now - self._link_ns < 5_000_000_000 else None,
                 link_roles=self._link_roles if now - self._link_roles_ns < 5_000_000_000 else None,
                 link_roles_count=self._link_roles_count,
+                clock_uncertainty_ms=None if sync is None or sync.rtt_ns is None else sync.rtt_ns / 2e6,
+                latency_ms=None if latency is None else latency / 1e6,
             )
 
     # --- socket thread ---
@@ -396,12 +482,30 @@ class Receiver:
                 if not self._stop.is_set():
                     self._error = "Socket error: %s" % (e.strerror or e)
                 return
-            self._handle(data, sender[0], self._clock_ns())
+            self._handle(data, sender[0], self._clock_ns(), sender[1])
 
-    def _handle(self, data: bytes, sender_ip: str, arrival_ns: int) -> None:
+    def _handle(self, data: bytes, sender_ip: str, arrival_ns: int, sender_port: Optional[int] = None) -> None:
         msg = osc.parse(data)
         if msg is None:
-            self._bad += 1
+            if not osc.is_unread_app_message(data):
+                self._bad += 1
+            return
+        if isinstance(msg, osc.TimePing):
+            # Answer at once, to where the ping came from (the phone's sync socket, not its stream port).
+            sock = self._sock
+            if sock is not None and sender_port is not None:
+                with self._lock:
+                    sync = self._clock_syncs.get(sender_ip)
+                    latency = None if sync is None else sync.latency_ns(arrival_ns)
+                pong = osc.encode_time_pong(msg.seq, msg.t1, arrival_ns, self._clock_ns(), -1 if latency is None else latency // 1000)
+                try:
+                    sock.sendto(pong, (sender_ip, sender_port))
+                except OSError:
+                    pass
+            return
+        if isinstance(msg, osc.TimeAck):
+            with self._lock:
+                self._clock_sync_of(sender_ip).add_ack(msg, arrival_ns)
             return
         camera_filter = self._camera_id
         if isinstance(msg, osc.Pose):
@@ -427,6 +531,9 @@ class Receiver:
                             return
                     self._ref_seq = msg.seq
                 self._timeline.add(msg, arrival_ns)
+                sync = self._clock_syncs.get(sender_ip)
+                if sync is not None:
+                    sync.add_pose(msg.capture_ns, arrival_ns)
                 self._arrivals.append(arrival_ns)
                 self._last_pose_ns = arrival_ns
                 self._phone_ip = sender_ip

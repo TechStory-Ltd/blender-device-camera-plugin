@@ -39,12 +39,36 @@ def fcurves_of(owner):
     return [fcurve for curves in _curve_collections(owner) for fcurve in curves]
 
 
+def animated_paths(owner):
+    """The data paths whose value Blender sets from `owner`'s action on every frame it plays (a muted curve sets nothing)."""
+    return {fc.data_path for fc in fcurves_of(owner) if not getattr(fc, "mute", False) and len(fc.keyframe_points)}
+
+
 def find_fcurve(owner, data_path, index=0):
     """The f-curve for one property (and array index) of `owner`, or None."""
     for fcurve in fcurves_of(owner):
         if fcurve.data_path == data_path and fcurve.array_index == index:
             return fcurve
     return None
+
+
+def append_keys(fcurve, points):
+    """Add `points`, (frame, value) in rising frame order and after the curve's own keys, all at once. They get the handles
+    of the curve's last key."""
+    if not points:
+        return
+    keys = fcurve.keyframe_points
+    old = len(keys)
+    handles = {side: getattr(keys[old - 1], side) for side in ("handle_left_type", "handle_right_type")}
+    keys.add(len(points))
+    flat = [0.0] * (2 * len(keys))
+    keys.foreach_get("co", flat)
+    flat[2 * old:] = [float(x) for point in points for x in point]
+    keys.foreach_set("co", flat)
+    for side, name in handles.items():
+        for key in keys[old:]:
+            setattr(key, side, name)
+    fcurve.update()
 
 
 def remove_fcurves(owner, data_paths):

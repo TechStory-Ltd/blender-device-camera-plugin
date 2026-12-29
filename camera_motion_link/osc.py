@@ -34,6 +34,13 @@ LINK_ADDRESS = "/livetracker/link"
 LINK_ROLES_ADDRESS = "/livetracker/link/roles"
 UNITS_ADDRESS = "/livetracker/units"
 REF_POSE_ADDRESS = "/livetracker/pose/ref"
+TIME_PING_ADDRESS = "/livetracker/time/ping"
+TIME_PONG_ADDRESS = "/livetracker/time/pong"
+TIME_ACK_ADDRESS = "/livetracker/time/ack"
+_READ_ADDRESSES = frozenset((
+    POSE_ADDRESS, LENS_ADDRESS, DIAG_ADDRESS, CMD_ADDRESS, LINK_ADDRESS, LINK_ROLES_ADDRESS, UNITS_ADDRESS, REF_POSE_ADDRESS,
+    TIME_PING_ADDRESS, TIME_ACK_ADDRESS,
+))
 
 POSE_TAGS = ",iffffffiiih"
 LENS_TAGS = ",iiiiffffffff"
@@ -44,7 +51,14 @@ LINK_ROLES_TAGS = ",isssiii"
 UNITS_TAGS = ",sf"
 REF_POSE_TAGS = ",iiiihiiis" + "f" * 12 + "iii"
 REF_POSE_VERSION = 1
+TIME_PING_TAGS = ",iih"
+TIME_PONG_TAGS = ",iihhhi"
+TIME_ACK_TAGS = ",iihhhh"
+TIME_VERSION = 1
 MODE_WORLD, MODE_REF_LOCAL = 0, 1
+# the bits of a reference-local camera's follow: the Ref's heading is passed on; its height is not (the local height counts from the
+# stream's own zero: the phone has smoothed it or holds it level)
+FOLLOW_HEADING, FOLLOW_OWN_HEIGHT = 1, 2
 MAX_REF_KEY_BYTES = 96  # 32 UTF-16 code units, matching the phone marker-key limit
 
 POSE_SIZE = 84
@@ -150,7 +164,7 @@ class Units:
 @dataclass(frozen=True)
 class RefPose:
     """A camera relative to its Ref marker (OSC version 1). ``mode`` says which pose is authoritative: MODE_REF_LOCAL, the ``local``
-    values relative to the reference named by ``ref_key`` (``follow`` 0 position, 1 position + heading), or MODE_WORLD, the ``world``
+    values relative to the reference named by ``ref_key`` (``follow`` the FOLLOW_ bits: 1 the heading too, 2 without the height), or MODE_WORLD, the ``world``
     values. The world pose is always there, the fallback for a receiver that cannot resolve the reference. Positions are wire units,
     angles degrees, both in the stream's Default frame; ``generation`` changes whenever the reference identity changes, and
     ``session`` is new for every stream, so samples of different ones are never interpolated."""
@@ -180,7 +194,25 @@ class RefPose:
         )
 
 
-Message = Union[Pose, Lens, Diag, Command, LinkStatus, LinkRoles, Units, RefPose]
+@dataclass(frozen=True)
+class TimePing:
+    """`/livetracker/time/ping`: answer it with a pong to where it came from. ``t1`` is on the phone's
+    capture clock."""
+    seq: int
+    t1: int
+
+
+@dataclass(frozen=True)
+class TimeAck:
+    """`/livetracker/time/ack`: the four times of one exchange. t1 and t4 on the phone's capture clock, t2 and t3 on this receiver's."""
+    seq: int
+    t1: int
+    t2: int
+    t3: int
+    t4: int
+
+
+Message = Union[Pose, Lens, Diag, Command, LinkStatus, LinkRoles, Units, RefPose, TimePing, TimeAck]
 
 
 def _read_string(buf: bytes, off: int) -> Optional[tuple[bytes, int]]:
@@ -202,6 +234,13 @@ def parse(data: bytes) -> Optional[Message]:
         return _parse(bytes(data))
     except (struct.error, UnicodeDecodeError, ValueError):
         return None
+
+
+def is_unread_app_message(data: bytes) -> bool:
+    """True for a message of the app that this add-on has no use for (`/livetracker/status`, `/livetracker/imu`, one a newer app adds).
+    Nothing is wrong with it. An address that ``parse`` reads and rejected is a bad datagram, so that is False."""
+    got = _read_string(data, 0)
+    return got is not None and got[0].startswith(b"/livetracker/") and got[0].decode("ascii", "replace") not in _READ_ADDRESSES
 
 
 def _valid_marker_key(raw: bytes) -> bool:
@@ -291,12 +330,24 @@ def _parse(buf: bytes) -> Optional[Message]:
             return None
         floats = struct.unpack_from(">" + "f" * 12, buf, off)
         zoom, focus, iris = struct.unpack_from(">iii", buf, off + 48)
-        if version != REF_POSE_VERSION or mode not in (MODE_WORLD, MODE_REF_LOCAL) or follow not in (0, 1):
+        if version != REF_POSE_VERSION or mode not in (MODE_WORLD, MODE_REF_LOCAL) or not 0 <= follow <= FOLLOW_HEADING | FOLLOW_OWN_HEIGHT:
             return None
         if not all(math.isfinite(f) for f in floats):
             return None
         return RefPose(camera_id, session, seq, capture_ns, mode, generation, follow, key[0].decode("utf-8"),
                        tuple(floats[:6]), tuple(floats[6:]), zoom, focus, iris)
+
+    if address == TIME_PING_ADDRESS.encode() and tags == TIME_PING_TAGS.encode():
+        if len(buf) - off < 16:
+            return None
+        version, seq, t1 = struct.unpack_from(">iiq", buf, off)
+        return TimePing(seq, t1) if version == TIME_VERSION else None
+
+    if address == TIME_ACK_ADDRESS.encode() and tags == TIME_ACK_TAGS.encode():
+        if len(buf) - off < 40:
+            return None
+        version, seq, t1, t2, t3, t4 = struct.unpack_from(">iiqqqq", buf, off)
+        return TimeAck(seq, t1, t2, t3, t4) if version == TIME_VERSION else None
 
     if address == DIAG_ADDRESS.encode() and tags == DIAG_TAGS.encode():
         if len(buf) - off < 12:
@@ -338,6 +389,24 @@ def encode_lens(
             zoom_min, zoom_max, focus_min, focus_max, iris_min, iris_max, sensor_width_mm, sensor_height_mm,
         )
     )
+
+
+def encode_time_pong(seq: int, t1: int, t2: int, t3: int, latency_us: int) -> bytes:
+    """The answer to a ping (the add-on sends this one): the ping's seq and t1, this receiver's receive and reply times, and the latency it
+    measures in microseconds (-1 while it has none)."""
+    latency_us = max(-1, min(int(latency_us), 0x7FFFFFFF))
+    return (
+        _ostr(TIME_PONG_ADDRESS.encode()) + _ostr(TIME_PONG_TAGS.encode())
+        + struct.pack(">iiqqqi", TIME_VERSION, seq, t1, t2, t3, latency_us)
+    )
+
+
+def encode_time_ping(seq: int, t1: int) -> bytes:
+    return _ostr(TIME_PING_ADDRESS.encode()) + _ostr(TIME_PING_TAGS.encode()) + struct.pack(">iiq", TIME_VERSION, seq, t1)
+
+
+def encode_time_ack(seq: int, t1: int, t2: int, t3: int, t4: int) -> bytes:
+    return _ostr(TIME_ACK_ADDRESS.encode()) + _ostr(TIME_ACK_TAGS.encode()) + struct.pack(">iiqqqq", TIME_VERSION, seq, t1, t2, t3, t4)
 
 
 def encode_diag(sequence: int, send_unix_ms: int) -> bytes:

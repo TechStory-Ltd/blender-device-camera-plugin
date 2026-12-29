@@ -241,7 +241,7 @@ class MarkerSender:
     """Decides what to send. ``step`` is called often; it returns the datagrams to write now (often none).
 
     * the keys and definitions, as soon as they change (a size at most 10 times a second) and in any case once a second, so a
-      phone that missed a packet or joined late catches up;
+      phone that missed a packet or joined late catches up, and with them what this receiver can do;
     * the positions, when a marker moved or the scene time changed (at most ``max_hz`` times a second), and at least twice a
       second even when nothing moves (the phone calls a link quiet after three seconds);
     * the roles (``rolesync.RoleSync.message()``), as soon as they change and with the definitions.
@@ -283,6 +283,7 @@ class MarkerSender:
             for m in markers:
                 out.append(ml.encode_def(m.key, m.name, m.shape, m.color, m.width, m.depth, m.height, m.anchor, m.visible))
             out.append(ml.encode_keys([m.key for m in markers]))
+            out.append(ml.encode_caps())
             self._sent_defs = markers
             self._defs_at = now
         if roles is not None and (send_defs or roles != self._sent_roles):
