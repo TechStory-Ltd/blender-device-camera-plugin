@@ -6,6 +6,7 @@ name = "Camera Motion Link"
 tagline = "Drive a camera live from a phone tracker over OSC"
 maintainer = "TechStory LTD <contact@techstory.org.uk>"
 type = "add-on"
+website = "https://techstory.org.uk/guides/blender.html"
 
 tags = ["Animation", "Camera", "Tracking"]
 

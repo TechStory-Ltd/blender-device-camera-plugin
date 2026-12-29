@@ -310,7 +310,8 @@ Check that:
 ## Good to know
 
 * The camera is driven through its own (local) transform, so a parented camera is placed relative to its parent.
-* While the receiver runs it sets the camera's transform on every update, so an animated camera will fight it.
+* While the phone is streaming it moves the camera, so keys on the camera show only while Blender plays, not when you scrub.
+  To scrub a take, stop the stream on the phone or press **Stop** in the panel.
 * Settings are saved per .blend file.
 
 ## License
